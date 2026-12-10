@@ -164,9 +164,39 @@ bool FlightTaskAuto::update()
 		waypoints[2] = _position_setpoint;
 	}
 
+	// Stop-only collision prevention (CP_STOP_MODES bit 0): pause the trajectory while an
+	// obstacle lies in the direction of travel.
+	// Not applied to vertical-only phases (takeoff, land, idle): the hold zeros the full 3D
+	// velocity, and near the ground the ground itself is inside the obstacle height band.
+	// Position-type waypoints give a vector in metres; the 0.1 gate then means "within 10 cm of target".
+	bool cp_hold = false;
+
+	const bool cp_horizontal_phase = (_type != WaypointType::takeoff)
+					 && (_type != WaypointType::land)
+					 && (_type != WaypointType::idle);
+
+	if (cp_horizontal_phase && _collision_prevention.isStopModeEnabled(CollisionPrevention::STOP_MODE_AUTO)) {
+		Vector2f intended_xy = (_type == WaypointType::velocity)
+				       ? Vector2f(_velocity_setpoint)
+				       : Vector2f(waypoints[1]) - Vector2f(_position);
+
+		if (!intended_xy.isAllFinite()) {
+			intended_xy.zero(); // no valid target: still call, so a running hold can release
+		}
+
+		cp_hold = _collision_prevention.isMotionBlocked(intended_xy, _position_smoothing.getCurrentVelocityXY(),
+						_position_smoothing.getCurrentAccelerationXY());
+	}
+
+	if (cp_hold != _cp_holding) {
+		PX4_INFO("Collision prevention: %s", cp_hold ? "obstacle in direction of travel, holding"
+			 : "direction of travel clear, released");
+		_cp_holding = cp_hold;
+	}
+
 	const bool should_wait_for_yaw_align = _param_mpc_yaw_mode.get() == int32_t(yaw_mode::towards_waypoint_yaw_first)
 					       && !_yaw_sp_aligned;
-	const bool force_zero_velocity_setpoint = should_wait_for_yaw_align || _is_emergency_braking_active;
+	const bool force_zero_velocity_setpoint = should_wait_for_yaw_align || _is_emergency_braking_active || cp_hold;
 	_updateTrajConstraints();
 	PositionSmoothing::PositionSmoothingSetpoints smoothed_setpoints;
 	_position_smoothing.generateSetpoints(
