@@ -81,7 +81,7 @@ bool CollisionPrevention::is_active()
 	return activated;
 }
 
-void CollisionPrevention::modifySetpoint(Vector2f &setpoint_accel, const Vector2f &setpoint_vel)
+void CollisionPrevention::_updateVehicleAttitude()
 {
 	if (_vehicle_attitude_sub.updated()) {
 		vehicle_attitude_s vehicle_attitude;
@@ -91,6 +91,11 @@ void CollisionPrevention::modifySetpoint(Vector2f &setpoint_accel, const Vector2
 			_vehicle_yaw = Eulerf(_vehicle_attitude).psi();
 		}
 	}
+}
+
+void CollisionPrevention::modifySetpoint(Vector2f &setpoint_accel, const Vector2f &setpoint_vel)
+{
+	_updateVehicleAttitude();
 
 	//calculate movement constraints based on range data
 	const Vector2f original_setpoint = setpoint_accel;

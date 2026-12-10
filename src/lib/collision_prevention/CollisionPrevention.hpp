@@ -91,6 +91,9 @@ protected:
 	/** Updates the obstacle data based on stale data and calculates values from the map */
 	void _updateObstacleData();
 
+	/** Copies the latest vehicle attitude and yaw, if a new one is available */
+	void _updateVehicleAttitude();
+
 	/** Calculate the constrained setpoint considering the current obstacle distances, acceleration setpoint and velocity setpoint */
 	void _calculateConstrainedSetpoint(matrix::Vector2f &setpoint_accel, const matrix::Vector2f &setpoint_vel);
 
@@ -201,7 +204,12 @@ private:
 		(ParamFloat<px4::params::MPC_JERK_MAX>) _param_mpc_jerk_max, 	/**< vehicle maximum jerk*/
 		(ParamFloat<px4::params::MPC_ACC_HOR>) _param_mpc_acc_hor, 	/**< vehicle maximum horizontal acceleration*/
 		(ParamFloat<px4::params::MPC_XY_VEL_P_ACC>) _param_mpc_xy_vel_p_acc, /**< p gain from velocity controller*/
-		(ParamFloat<px4::params::MPC_VEL_MANUAL>) _param_mpc_vel_manual   /**< maximum velocity in manual flight mode*/
+		(ParamFloat<px4::params::MPC_VEL_MANUAL>) _param_mpc_vel_manual,   /**< maximum velocity in manual flight mode*/
+		(ParamInt<px4::params::CP_STOP_MODES>) _param_cp_stop_modes,	/**< bitmask: modes where CP stops the vehicle (1 Auto, 2 Offboard)*/
+		(ParamFloat<px4::params::CP_STOP_HW>) _param_cp_stop_hw,	/**< half-width of the obstacle corridor along the path*/
+		(ParamFloat<px4::params::CP_STOP_REL_T>) _param_cp_stop_rel_t,	/**< time the path must be clear before resuming*/
+		(ParamBool<px4::params::CP_GO_STALE>) _param_cp_go_stale,	/**< allow motion in Auto/Offboard when obstacle data is stale*/
+		(ParamFloat<px4::params::MPC_JERK_AUTO>) _param_mpc_jerk_auto	/**< jerk limit for Auto braking distance*/
 	)
 
 	/**

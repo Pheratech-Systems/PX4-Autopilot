@@ -42,7 +42,7 @@
 /**
  * Minimum distance the vehicle should keep to all obstacles
  *
- * Only used in Position mode. Collision avoidance is disabled by setting this parameter to a negative value
+ * Used in Position mode, and in Auto/Offboard when enabled by CP_STOP_MODES. Collision avoidance is disabled by setting this parameter to a negative value
  *
  * @min -1
  * @max 15
@@ -54,7 +54,7 @@ PARAM_DEFINE_FLOAT(CP_DIST, -1.0f);
 /**
  * Average delay of the range sensor message plus the tracking delay of the position controller in seconds
  *
- * Only used in Position mode.
+ * Used in Position mode, and in Auto/Offboard when enabled by CP_STOP_MODES.
  *
  * @min 0
  * @max 1
@@ -78,9 +78,60 @@ PARAM_DEFINE_FLOAT(CP_GUIDE_ANG, 30.f);
 /**
  * Boolean to allow moving into directions where there is no sensor data (outside FOV)
  *
- * Only used in Position mode.
+ * Used in Position mode, and in Auto/Offboard when enabled by CP_STOP_MODES.
  *
  * @boolean
  * @group Multicopter Position Control
  */
 PARAM_DEFINE_INT32(CP_GO_NO_DATA, 0);
+
+/**
+ * Flight modes in which collision prevention stops the vehicle (Pheratech)
+ *
+ * Stop-only collision prevention outside Position mode: the vehicle brakes and holds
+ * when an obstacle is in its path within the stopping distance. Requires CP_DIST > 0.
+ *
+ * @min 0
+ * @max 3
+ * @bit 0 Auto modes (Mission, RTL, Goto, Hold, Land)
+ * @bit 1 Offboard
+ * @group Multicopter Position Control
+ */
+PARAM_DEFINE_INT32(CP_STOP_MODES, 0);
+
+/**
+ * Half-width of the corridor checked for obstacles along the motion direction
+ *
+ * Obstacles further than this to the side of the path do not stop the vehicle.
+ * Set to vehicle radius plus margin.
+ *
+ * @min 0.1
+ * @max 5
+ * @unit m
+ * @decimal 1
+ * @group Multicopter Position Control
+ */
+PARAM_DEFINE_FLOAT(CP_STOP_HW, 1.0f);
+
+/**
+ * Time the path must be clear before a stopped vehicle resumes
+ *
+ * @min 0
+ * @max 10
+ * @unit s
+ * @decimal 1
+ * @group Multicopter Position Control
+ */
+PARAM_DEFINE_FLOAT(CP_STOP_REL_T, 1.0f);
+
+/**
+ * Allow horizontal motion in Auto/Offboard when obstacle data is stale or missing
+ *
+ * 0: hold until fresh obstacle data arrives (vertical motion is never blocked).
+ * 1: continue without obstacle protection and warn the operator.
+ * Only used when CP_STOP_MODES enables the current mode.
+ *
+ * @boolean
+ * @group Multicopter Position Control
+ */
+PARAM_DEFINE_INT32(CP_GO_STALE, 0);
