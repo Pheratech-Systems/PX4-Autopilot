@@ -147,6 +147,7 @@ protected:
 	StickAccelerationXY _stick_acceleration_xy{this};
 	CollisionPrevention _collision_prevention{this};	/**< stop-only collision prevention (CP_STOP_MODES) */
 	bool _cp_holding{false};							/**< last hook result, to log only on change */
+	bool _cp_speed_limited{false};						/**< sensor-range speed cap active, to log only on change */
 	StickYaw _stick_yaw{this};
 	matrix::Vector3f _land_position;
 	float _land_heading;

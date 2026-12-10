@@ -811,18 +811,37 @@ bool FlightTaskAuto::isTargetModified() const
 
 void FlightTaskAuto::_updateTrajConstraints()
 {
+	// Collision prevention: cap the speed so an obstacle first seen at the sensor's max range
+	// can still be stopped for before CP_DIST.
+	float max_speed_xy = _param_mpc_xy_vel_max.get();
+
+	if (_collision_prevention.isStopModeEnabled(CollisionPrevention::STOP_MODE_AUTO)) {
+		const float cp_limit = _collision_prevention.getStopSpeedLimit();
+		const bool limited = cp_limit < max_speed_xy;
+
+		if (limited && !_cp_speed_limited) {
+			PX4_INFO("Collision prevention: speed limited to %.1f m/s by sensor range", (double)cp_limit);
+
+		} else if (!limited && _cp_speed_limited) {
+			PX4_INFO("Collision prevention: speed limit lifted");
+		}
+
+		_cp_speed_limited = limited;
+		max_speed_xy = math::min(max_speed_xy, cp_limit);
+	}
+
 	// update params of the position smoothing
 	_position_smoothing.setMaxAllowedHorizontalError(_param_mpc_xy_err_max.get());
 	_position_smoothing.setVerticalAcceptanceRadius(_param_nav_mc_alt_rad.get());
-	_position_smoothing.setCruiseSpeed(_mc_cruise_speed);
+	_position_smoothing.setCruiseSpeed(math::min(_mc_cruise_speed, max_speed_xy));
 	_position_smoothing.setHorizontalTrajectoryGain(_param_mpc_xy_traj_p.get());
 	_position_smoothing.setTargetAcceptanceRadius(_target_acceptance_radius);
 
 	// Update the constraints of the trajectories
 	_position_smoothing.setMaxAccelerationXY(_param_mpc_acc_hor.get()); // TODO : Should be computed using heading
-	_position_smoothing.setMaxVelocityXY(_param_mpc_xy_vel_max.get());
+	_position_smoothing.setMaxVelocityXY(max_speed_xy);
 	_position_smoothing.setMaxJerk(_param_mpc_jerk_auto.get()); // TODO : Should be computed using heading
-
+	
 	if (_is_emergency_braking_active) {
 		// When initializing with large velocity, allow 1g of
 		// acceleration in 1s on all axes for fast braking
