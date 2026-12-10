@@ -84,11 +84,19 @@ public:
 	 * Stop-only collision check for Auto and Offboard (Pheratech). Does not modify any setpoint.
 	 * @param vel_sp_ned intended horizontal velocity (NED); gives the motion direction
 	 * @param vel_ned current horizontal velocity (NED); its speed along the motion direction sets the stop distance
+	 * @param acc_ned current horizontal acceleration (NED)
 	 * @return true if the vehicle must hold: obstacle in the corridor within the stop distance,
 	 *         unknown bin in the motion direction (CP_GO_NO_DATA 0), or stale data (CP_GO_STALE 0).
 	 *         Once true, stays true until the path has been clear for CP_STOP_REL_T.
 	 */
-	bool isMotionBlocked(const matrix::Vector2f &vel_sp_ned, const matrix::Vector2f &vel_ned);
+	bool isMotionBlocked(const matrix::Vector2f &vel_sp_ned, const matrix::Vector2f &vel_ned,
+							const matrix::Vector2f &acc_ned);
+
+	static constexpr int32_t STOP_MODE_AUTO{1 << 0};	///< CP_STOP_MODES bit 0
+	static constexpr int32_t STOP_MODE_OFFBOARD{1 << 1};	///< CP_STOP_MODES bit 1
+
+	/** True if CP_STOP_MODES enables stop-only collision prevention for the given mode bit */
+	bool isStopModeEnabled(int32_t mode_bit) const { return (_param_cp_stop_modes.get() & mode_bit) != 0; }
 
 	static constexpr int BIN_COUNT =
 		sizeof(obstacle_distance_s::distances) / sizeof(obstacle_distance_s::distances[0]); // 72
@@ -108,11 +116,12 @@ protected:
 	 * One pass over the obstacle map for the stop-only check.
 	 * @param dir unit motion direction (NED)
 	 * @param speed_along current speed along dir [m/s], >= 0
+	 * @param accel_along current acceleration along dir [m/s^2]
 	 * @param now current time
 	 * @return true if an unknown bin lies in the motion direction (CP_GO_NO_DATA 0) or an
 	 *         obstacle in the corridor cannot be stopped for before CP_DIST
 	 */
-	bool _isPathBlocked(const matrix::Vector2f &dir, float speed_along, hrt_abstime now);
+	bool _mustStop(const matrix::Vector2f &dir, float speed_along, float accel_along, hrt_abstime now);
 
 	/** Calculate the constrained setpoint considering the current obstacle distances, acceleration setpoint and velocity setpoint */
 	void _calculateConstrainedSetpoint(matrix::Vector2f &setpoint_accel, const matrix::Vector2f &setpoint_vel);
@@ -235,7 +244,8 @@ private:
 		(ParamFloat<px4::params::CP_STOP_HW>) _param_cp_stop_hw,	/**< half-width of the obstacle corridor along the path*/
 		(ParamFloat<px4::params::CP_STOP_REL_T>) _param_cp_stop_rel_t,	/**< time the path must be clear before resuming*/
 		(ParamBool<px4::params::CP_GO_STALE>) _param_cp_go_stale,	/**< allow motion in Auto/Offboard when obstacle data is stale*/
-		(ParamFloat<px4::params::MPC_JERK_AUTO>) _param_mpc_jerk_auto	/**< jerk limit for Auto braking distance*/
+		(ParamFloat<px4::params::MPC_JERK_AUTO>) _param_mpc_jerk_auto,	/**< jerk limit for Auto braking distance*/
+		(ParamFloat<px4::params::CP_STOP_REL_D>) _param_cp_stop_rel_d
 	)
 
 	/**

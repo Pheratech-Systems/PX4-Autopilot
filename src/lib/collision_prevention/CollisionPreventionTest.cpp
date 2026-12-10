@@ -1471,7 +1471,7 @@ TEST_F(CollisionPreventionTest, stopDisabledWhenCpDistOff)
 	setBins(msg, 70, 2, 200); // wall 2 m ahead
 	bench.publish(msg);
 
-	EXPECT_FALSE(cp.isMotionBlocked(Vector2f(2.f, 0.f), Vector2f(2.f, 0.f)));
+	EXPECT_FALSE(cp.isMotionBlocked(Vector2f(2.f, 0.f), Vector2f(2.f, 0.f), Vector2f{}));
 }
 
 TEST_F(CollisionPreventionTest, stopWallAheadBlocksForward)
@@ -1487,7 +1487,7 @@ TEST_F(CollisionPreventionTest, stopWallAheadBlocksForward)
 	bench.publish(msg);
 
 	// room = 4 - 3 - 2 m/s * 0.4 s = 0.2 m -> v_max ~0.1 m/s < 2 m/s
-	EXPECT_TRUE(cp.isMotionBlocked(Vector2f(2.f, 0.f), Vector2f(2.f, 0.f)));
+	EXPECT_TRUE(cp.isMotionBlocked(Vector2f(2.f, 0.f), Vector2f(2.f, 0.f), Vector2f{}));
 }
 
 TEST_F(CollisionPreventionTest, stopWallAheadSidewaysFree)
@@ -1502,7 +1502,7 @@ TEST_F(CollisionPreventionTest, stopWallAheadSidewaysFree)
 	bench.publish(msg);
 
 	// moving east: every wall bin is >= 4*cos(30) = 3.5 m to the side of the path > CP_STOP_HW 1 m
-	EXPECT_FALSE(cp.isMotionBlocked(Vector2f(0.f, 2.f), Vector2f(0.f, 2.f)));
+	EXPECT_FALSE(cp.isMotionBlocked(Vector2f(0.f, 2.f), Vector2f(0.f, 2.f), Vector2f{}));
 }
 
 TEST_F(CollisionPreventionTest, stopUnknownBlocksWithoutGoNoData)
@@ -1516,8 +1516,8 @@ TEST_F(CollisionPreventionTest, stopUnknownBlocksWithoutGoNoData)
 	setBins(msg, 66, 6, kClearCm); // camera sees nothing ahead, everything else unknown
 	bench.publish(msg);
 
-	EXPECT_FALSE(cp.isMotionBlocked(Vector2f(2.f, 0.f), Vector2f(2.f, 0.f))); // north: clear
-	EXPECT_TRUE(cp.isMotionBlocked(Vector2f(0.f, 2.f), Vector2f(0.f, 2.f)));  // east: bin 18 unknown
+	EXPECT_FALSE(cp.isMotionBlocked(Vector2f(2.f, 0.f), Vector2f(2.f, 0.f), Vector2f{})); // north: clear
+	EXPECT_TRUE(cp.isMotionBlocked(Vector2f(0.f, 2.f), Vector2f(0.f, 2.f), Vector2f{}));  // east: bin 18 unknown
 }
 
 TEST_F(CollisionPreventionTest, stopDistanceDependsOnSpeed)
@@ -1532,10 +1532,18 @@ TEST_F(CollisionPreventionTest, stopDistanceDependsOnSpeed)
 	setBins(msg, 70, 2, 1400); // wall 14 m ahead
 	bench.publish(msg);
 
-	// 1 m/s: room = 14 - 3 - 0.4 = 10.6 m -> v_max ~4.7 m/s -> free
-	EXPECT_FALSE(cp.isMotionBlocked(Vector2f(1.f, 0.f), Vector2f(1.f, 0.f)));
-	// 5 m/s: room = 14 - 3 - 2.0 = 9.0 m -> v_max ~4.1 m/s -> blocked
-	EXPECT_TRUE(cp.isMotionBlocked(Vector2f(5.f, 0.f), Vector2f(5.f, 0.f)));
+		// a0 = 0: stop = v²/(2a) + v·a/(2j), a = 3, j = 4
+	// 1 m/s: room = 14 - 3 - 0.4 = 10.6 m, stop = 0.54 m -> free
+	EXPECT_FALSE(cp.isMotionBlocked(Vector2f(1.f, 0.f), Vector2f(1.f, 0.f), Vector2f{}));
+	// 5 m/s: room = 14 - 3 - 2.0 = 9.0 m, stop = 6.04 m -> free
+	EXPECT_FALSE(cp.isMotionBlocked(Vector2f(5.f, 0.f), Vector2f(5.f, 0.f), Vector2f{}));
+	// 5 m/s accelerating at +3: speed rises to 6.125 m/s first, stop = 4.31 + 8.55 = 12.86 m > 9.0 m -> blocked
+	EXPECT_TRUE(cp.isMotionBlocked(Vector2f(5.f, 0.f), Vector2f(5.f, 0.f), Vector2f(3.f, 0.f)));
+
+	// 7 m/s, a0 = 0 (fresh object, no hold latched): room = 14 - 3 - 2.8 = 8.2 m, stop = 10.79 m -> blocked
+	TestTimingCollisionPrevention cp2;
+	cp2.paramsChanged();
+	EXPECT_TRUE(cp2.isMotionBlocked(Vector2f(7.f, 0.f), Vector2f(7.f, 0.f), Vector2f{}));
 }
 
 TEST_F(CollisionPreventionTest, stopPoleInsideCorridor)
@@ -1550,7 +1558,7 @@ TEST_F(CollisionPreventionTest, stopPoleInsideCorridor)
 	setBins(msg, 2, 2, 500); // pole 5 m at 10 deg: lateral 5*sin(10) = 0.87 m < 1 m
 
 	bench.publish(msg);
-	EXPECT_TRUE(cp.isMotionBlocked(Vector2f(2.f, 0.f), Vector2f(2.f, 0.f)));
+	EXPECT_TRUE(cp.isMotionBlocked(Vector2f(2.f, 0.f), Vector2f(2.f, 0.f), Vector2f{}));
 }
 
 TEST_F(CollisionPreventionTest, stopPoleOutsideCorridor)
@@ -1565,7 +1573,7 @@ TEST_F(CollisionPreventionTest, stopPoleOutsideCorridor)
 	setBins(msg, 4, 4, 500); // pole 5 m at 20 deg: lateral 5*sin(20) = 1.71 m > 1 m
 
 	bench.publish(msg);
-	EXPECT_FALSE(cp.isMotionBlocked(Vector2f(2.f, 0.f), Vector2f(2.f, 0.f)));
+	EXPECT_FALSE(cp.isMotionBlocked(Vector2f(2.f, 0.f), Vector2f(2.f, 0.f), Vector2f{}));
 }
 
 TEST_F(CollisionPreventionTest, stopYawRotatesMap)
@@ -1580,8 +1588,8 @@ TEST_F(CollisionPreventionTest, stopYawRotatesMap)
 	setBins(msg, 70, 2, 400); // wall 4 m in front of the nose = east
 	bench.publish(msg);
 
-	EXPECT_FALSE(cp.isMotionBlocked(Vector2f(2.f, 0.f), Vector2f(2.f, 0.f))); // north = left of nose: unknown, free
-	EXPECT_TRUE(cp.isMotionBlocked(Vector2f(0.f, 2.f), Vector2f(0.f, 2.f)));  // east = into the wall
+	EXPECT_FALSE(cp.isMotionBlocked(Vector2f(2.f, 0.f), Vector2f(2.f, 0.f), Vector2f{})); // north = left of nose: unknown, free
+	EXPECT_TRUE(cp.isMotionBlocked(Vector2f(0.f, 2.f), Vector2f(0.f, 2.f), Vector2f{}));  // east = into the wall
 }
 
 TEST_F(CollisionPreventionTest, stopNeverReceivedDataHolds)
@@ -1592,7 +1600,7 @@ TEST_F(CollisionPreventionTest, stopNeverReceivedDataHolds)
 	cp.paramsChanged();
 	StopTestBench bench; // attitude only, no obstacle message
 
-	EXPECT_TRUE(cp.isMotionBlocked(Vector2f(2.f, 0.f), Vector2f(2.f, 0.f)));
+	EXPECT_TRUE(cp.isMotionBlocked(Vector2f(2.f, 0.f), Vector2f(2.f, 0.f), Vector2f{}));
 }
 
 TEST_F(CollisionPreventionTest, stopStaleDataPolicy)
@@ -1608,19 +1616,19 @@ TEST_F(CollisionPreventionTest, stopStaleDataPolicy)
 	const Vector2f fwd(2.f, 0.f);
 
 	// fresh data, path clear
-	EXPECT_FALSE(cp.isMotionBlocked(fwd, fwd));
+	EXPECT_FALSE(cp.isMotionBlocked(fwd, fwd, Vector2f{}));
 
 	// WHEN: no new message for 0.6 s (> 500 ms timeout)
 	mocked_time += 600_ms;
 	// THEN: CP_GO_STALE 0 -> hold
-	EXPECT_TRUE(cp.isMotionBlocked(fwd, fwd));
+	EXPECT_TRUE(cp.isMotionBlocked(fwd, fwd, Vector2f{}));
 
 	// WHEN: CP_GO_STALE 1
 	int32_t go_stale = 1;
 	param_set(param_handle(px4::params::CP_GO_STALE), &go_stale);
 	cp.paramsChanged();
 	// THEN: continue without protection
-	EXPECT_FALSE(cp.isMotionBlocked(fwd, fwd));
+	EXPECT_FALSE(cp.isMotionBlocked(fwd, fwd, Vector2f{}));
 }
 
 TEST_F(CollisionPreventionTest, stopReleaseAfterClearTime)
@@ -1636,22 +1644,22 @@ TEST_F(CollisionPreventionTest, stopReleaseAfterClearTime)
 	bench.publish(msg);
 	const Vector2f fwd(2.f, 0.f);
 
-	EXPECT_TRUE(cp.isMotionBlocked(fwd, fwd));
+	EXPECT_TRUE(cp.isMotionBlocked(fwd, fwd, Vector2f{}));
 
 	// WHEN: the wall disappears (fresh messages keep the data from going stale)
 	setBins(msg, 70, 2, kClearCm);
 
 	mocked_time += 100_ms;
 	bench.publish(msg);
-	EXPECT_TRUE(cp.isMotionBlocked(fwd, fwd)); // clear for 0 s
+	EXPECT_TRUE(cp.isMotionBlocked(fwd, fwd, Vector2f{})); // clear for 0 s
 
 	mocked_time += 500_ms;
 	bench.publish(msg);
-	EXPECT_TRUE(cp.isMotionBlocked(fwd, fwd)); // clear for 0.5 s
+	EXPECT_TRUE(cp.isMotionBlocked(fwd, fwd, Vector2f{})); // clear for 0.5 s
 
 	mocked_time += 600_ms;
 	bench.publish(msg);
-	EXPECT_FALSE(cp.isMotionBlocked(fwd, fwd)); // clear for 1.1 s -> released
+	EXPECT_FALSE(cp.isMotionBlocked(fwd, fwd, Vector2f{})); // clear for 1.1 s -> released
 }
 
 TEST_F(CollisionPreventionTest, stopHoverAndStoppedUseActualSpeed)
@@ -1667,14 +1675,57 @@ TEST_F(CollisionPreventionTest, stopHoverAndStoppedUseActualSpeed)
 	bench.publish(msg);
 
 	// speed gate: not trying to move
-	EXPECT_FALSE(cp.isMotionBlocked(Vector2f(0.05f, 0.f), Vector2f(0.f, 0.f)));
+	EXPECT_FALSE(cp.isMotionBlocked(Vector2f(0.05f, 0.f), Vector2f(0.f, 0.f), Vector2f{}));
 	// wants to go forward but is stopped: room ~0.45 m > 0, v = 0 -> free
-	EXPECT_FALSE(cp.isMotionBlocked(Vector2f(2.f, 0.f), Vector2f(0.f, 0.f)));
+	EXPECT_FALSE(cp.isMotionBlocked(Vector2f(2.f, 0.f), Vector2f(0.f, 0.f), Vector2f{}));
 
 	// WHEN: wall inside CP_DIST
 	mocked_time += 100_ms;
 	setBins(msg, 70, 2, 290);
 	bench.publish(msg);
 	// THEN: blocked even when stopped (room < 0)
-	EXPECT_TRUE(cp.isMotionBlocked(Vector2f(2.f, 0.f), Vector2f(0.f, 0.f)));
+	EXPECT_TRUE(cp.isMotionBlocked(Vector2f(2.f, 0.f), Vector2f(0.f, 0.f), Vector2f{}));
+}
+
+TEST_F(CollisionPreventionTest, stopReleaseNeedsDistanceMargin)
+{
+	startMockedClock();
+	TestTimingCollisionPrevention cp;
+	setStopParams(3.f); // CP_STOP_REL_T 1 s
+	float rel_d = 1.f;
+	param_set(param_handle(px4::params::CP_STOP_REL_D), &rel_d);
+	cp.paramsChanged();
+	StopTestBench bench;
+	obstacle_distance_s msg = makeObstacleMessage();
+	setBins(msg, 66, 6, kClearCm);
+	setBins(msg, 70, 2, 350); // wall 3.5 m ahead (closest along: 3.5 * cos(10 deg) = 3.45 m)
+	bench.publish(msg);
+	const Vector2f fwd(2.f, 0.f);
+	const Vector2f stopped(0.f, 0.f);
+
+	// GIVEN: approaching at 2 m/s -> hold
+	EXPECT_TRUE(cp.isMotionBlocked(fwd, fwd, Vector2f{}));
+
+	// WHEN: vehicle has stopped, wall still at 3.5 m: room = 0.45 m
+	// THEN: without a margin this would release after 1 s (creep); with 1 m margin it stays held
+	for (int i = 0; i < 4; i++) {
+		mocked_time += 500_ms;
+		bench.publish(msg);
+		EXPECT_TRUE(cp.isMotionBlocked(fwd, stopped, Vector2f{})); // held after 0.5 .. 2.0 s
+	}
+
+	// WHEN: wall moves away to 5 m: room = 4.92 - 3 = 1.92 m > margin -> clear, release timer runs
+	setBins(msg, 70, 2, 500);
+
+	mocked_time += 100_ms;
+	bench.publish(msg);
+	EXPECT_TRUE(cp.isMotionBlocked(fwd, stopped, Vector2f{})); // clear for 0 s
+
+	mocked_time += 500_ms;
+	bench.publish(msg);
+	EXPECT_TRUE(cp.isMotionBlocked(fwd, stopped, Vector2f{})); // clear for 0.5 s
+
+	mocked_time += 600_ms;
+	bench.publish(msg);
+	EXPECT_FALSE(cp.isMotionBlocked(fwd, stopped, Vector2f{})); // clear for 1.1 s -> released
 }

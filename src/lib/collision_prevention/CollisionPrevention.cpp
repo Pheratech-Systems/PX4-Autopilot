@@ -111,7 +111,7 @@ void CollisionPrevention::modifySetpoint(Vector2f &setpoint_accel, const Vector2
 	_constraints_pub.publish(constraints);
 }
 
-bool CollisionPrevention::isMotionBlocked(const Vector2f &vel_sp_ned, const Vector2f &vel_ned)
+bool CollisionPrevention::isMotionBlocked(const Vector2f &vel_sp_ned, const Vector2f &vel_ned, const Vector2f &acc_ned)
 {
 	if (_param_cp_dist.get() <= 0.f) {
 		_holding = false;
@@ -136,7 +136,8 @@ bool CollisionPrevention::isMotionBlocked(const Vector2f &vel_sp_ned, const Vect
 		} else {
 			const Vector2f dir = vel_sp_ned.normalized();
 			const float speed_along = math::max(0.f, vel_ned.dot(dir));
-			blocked_now = _isPathBlocked(dir, speed_along, now);
+			const float accel_along = acc_ned.dot(dir);
+			blocked_now = _mustStop(dir, speed_along, accel_along, now);
 		}
 	}
 	
@@ -159,11 +160,25 @@ bool CollisionPrevention::isMotionBlocked(const Vector2f &vel_sp_ned, const Vect
 	return _holding;
 }
 
-bool CollisionPrevention::_isPathBlocked(const Vector2f &dir, float speed_along, hrt_abstime now)
+bool CollisionPrevention::_mustStop(const Vector2f &dir, float speed_along, float accel_along, hrt_abstime now)
 {
 	const float dir_angle = atan2f(dir(1), dir(0));
 	const float half_width = _param_cp_stop_hw.get();
 	const float delay_s = _param_cp_delay.get();
+
+	// Distance the trajectory needs to stop, for the jerk-limited profile it follows.
+	// 1) Still accelerating (a0 > 0): acceleration ramps to 0 in a0/j
+	// 2) From v1: ramp to -a, brake at -a, ramp back to 0.
+	const float j = _param_mpc_jerk_auto.get();
+	const float a = _param_mpc_acc_hor.get();
+	const float a0 = math::max(0.f, accel_along);
+	const float d_ramp = speed_along * a0 / j + a0 * a0 * a0 / (3.f * j * j);
+	const float v1 = speed_along + a0 * a0 / (2.f * j);
+	const float stop_dist = d_ramp + v1 * v1 / (2.f * a) + v1 * a / (2.f * j);
+
+	// Distance hysteresis: while holding, require an extra margin before reporting clear,
+	// otherwise a stopped vehicle (stop_dist 0) releases, creeps a few cm, and holds again.
+	const float release_margin = _holding ? _param_cp_stop_rel_d.get() : 0.f;
 
 	for (int i = 0; i < BIN_COUNT; i++) {
 		const uint16_t dist_cm = _obstacle_map_body_frame.distances[i];
@@ -195,15 +210,8 @@ bool CollisionPrevention::_isPathBlocked(const Vector2f &dir, float speed_along,
 		const float data_age_s = (now - _data_timestamps[i]) * 1e-6f;
 		const float room = along - _param_cp_dist.get() - speed_along * (delay_s + data_age_s);
 
-		if (room <= 0.f) {
-			return true;
-		}
-
-		const float max_speed = math::trajectory::computeMaxSpeedFromDistance(_param_mpc_jerk_auto.get(),
-					_param_mpc_acc_hor.get(), room, 0.f);
-
-		if (speed_along > max_speed) {
-			return true;
+		if (stop_dist + release_margin >= room) {
+			return true; // also covers room <= 0, since stop_dist >= 0
 		}
 	}
 

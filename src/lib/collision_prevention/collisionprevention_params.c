@@ -135,3 +135,19 @@ PARAM_DEFINE_FLOAT(CP_STOP_REL_T, 1.0f);
  * @group Multicopter Position Control
  */
 PARAM_DEFINE_INT32(CP_GO_STALE, 0);
+
+/**
+ * Stop-only release margin
+ *
+ * While holding, the hold is only released once the free distance beyond CP_DIST exceeds
+ * this margin (plus the stop distance). Prevents creeping towards the obstacle in small steps.
+ * Used in Auto/Offboard when enabled by CP_STOP_MODES.
+ *
+ * @min 0
+ * @max 5
+ * @unit m
+ * @decimal 1
+ * @increment 0.1
+ * @group Multicopter Position Control
+ */
+PARAM_DEFINE_FLOAT(CP_STOP_REL_D, 1.0f);
