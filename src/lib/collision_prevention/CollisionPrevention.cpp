@@ -116,12 +116,15 @@ bool CollisionPrevention::isMotionBlocked(const Vector2f &vel_sp_ned, const Vect
 	if (_param_cp_dist.get() <= 0.f) {
 		_holding = false;
 		_release_timer_running = false;
+		_stop_speed_limit = INFINITY;
 		return false;
 	}
 
 	_updateVehicleAttitude();
 	_updateObstacleMap();
 	_updateObstacleData();
+
+	_stop_speed_limit = _computeStopSpeedLimit();
 
 	const hrt_abstime now = getTime();
 	bool blocked_now = false;
@@ -167,14 +170,7 @@ bool CollisionPrevention::_mustStop(const Vector2f &dir, float speed_along, floa
 	const float delay_s = _param_cp_delay.get();
 
 	// Distance the trajectory needs to stop, for the jerk-limited profile it follows.
-	// 1) Still accelerating (a0 > 0): acceleration ramps to 0 in a0/j
-	// 2) From v1: ramp to -a, brake at -a, ramp back to 0.
-	const float j = _param_mpc_jerk_auto.get();
-	const float a = _param_mpc_acc_hor.get();
-	const float a0 = math::max(0.f, accel_along);
-	const float d_ramp = speed_along * a0 / j + a0 * a0 * a0 / (3.f * j * j);
-	const float v1 = speed_along + a0 * a0 / (2.f * j);
-	const float stop_dist = d_ramp + v1 * v1 / (2.f * a) + v1 * a / (2.f * j);
+	const float stop_dist = _stopDistance(speed_along, accel_along);
 
 	// Distance hysteresis: while holding, require an extra margin before reporting clear,
 	// otherwise a stopped vehicle (stop_dist 0) releases, creeps a few cm, and holds again.
@@ -216,6 +212,59 @@ bool CollisionPrevention::_mustStop(const Vector2f &dir, float speed_along, floa
 	}
 
 	return false;
+}
+
+float CollisionPrevention::_stopDistance(float speed, float accel) const
+{
+	// 1) Still accelerating (a0 > 0): acceleration ramps to 0 in a0/j, speed keeps rising to v1.
+	// 2) From v1: ramp to -a, brake at -a, ramp back to 0.
+	const float j = _param_mpc_jerk_auto.get();
+	const float a = _param_mpc_acc_hor.get();
+	const float a0 = math::max(0.f, accel);
+	const float d_ramp = speed * a0 / j + a0 * a0 * a0 / (3.f * j * j);
+	const float v1 = speed + a0 * a0 / (2.f * j);
+	return d_ramp + v1 * v1 / (2.f * a) + v1 * a / (2.f * j);
+}
+
+float CollisionPrevention::_computeStopSpeedLimit()
+{
+	// Use the range-source message itself, not _obstacle_map_body_frame.max_distance
+	// (that one is the largest max_distance of all sources and never shrinks).
+	const obstacle_distance_s &obstacle_distance = _sub_obstacle_distance.get();
+
+	if ((obstacle_distance.timestamp == 0) || (obstacle_distance.max_distance == 0)
+	    || (getElapsedTime(&obstacle_distance.timestamp) > RANGE_STREAM_TIMEOUT_US)) {
+		return INFINITY; // no valid data: no cap (stale data is handled by CP_GO_STALE)
+	}
+
+	const float room = obstacle_distance.max_distance * 0.01f - _param_cp_dist.get(); // [cm] -> [m]
+	const float j = _param_mpc_jerk_auto.get();
+	const float a = _param_mpc_acc_hor.get();
+	const float delay_s = _param_cp_delay.get();
+
+	// Worst case at cruise speed c: obstacle appears at max range just as the final
+	// acceleration ramp starts (a_w -> 0, speed c - a_w^2/(2j) -> c), plus the sensor delay.
+	auto worst_distance = [&](float c) {
+		const float a_w = math::min(a, sqrtf(2.f * j * c));
+		return c * delay_s + _stopDistance(c - a_w * a_w / (2.f * j), a_w);
+	};
+
+	// Bisection: lo always fits, hi never does. 20 rounds -> 50 / 2^20 = 0.00005 m/s.
+	float lo = 0.f;
+	float hi = 50.f;
+
+	for (int i = 0; i < 20; i++) {
+		const float mid = 0.5f * (lo + hi);
+
+		if (worst_distance(mid) <= room) {
+			lo = mid;
+
+		} else {
+			hi = mid;
+		}
+	}
+
+	return math::max(lo, 0.5f); // floor: if max range <= CP_DIST the stop check still protects
 }
 
 void CollisionPrevention::_updateObstacleMap()

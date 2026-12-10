@@ -98,6 +98,13 @@ public:
 	/** True if CP_STOP_MODES enables stop-only collision prevention for the given mode bit */
 	bool isStopModeEnabled(int32_t mode_bit) const { return (_param_cp_stop_modes.get() & mode_bit) != 0; }
 
+	/**
+	 * Highest speed [m/s] at which an obstacle first seen at the sensor's max range can still be
+	 * stopped for before CP_DIST (delay + still accelerating + jerk-limited braking).
+	 * Updated by isMotionBlocked(). INFINITY when there is no valid obstacle_distance data.
+	 */
+	float getStopSpeedLimit() const { return _stop_speed_limit; }
+
 	static constexpr int BIN_COUNT =
 		sizeof(obstacle_distance_s::distances) / sizeof(obstacle_distance_s::distances[0]); // 72
 	static constexpr int BIN_SIZE = 360 / BIN_COUNT; // cannot be lower than 5 degrees, should divide 360 evenly
@@ -122,6 +129,17 @@ protected:
 	 *         obstacle in the corridor cannot be stopped for before CP_DIST
 	 */
 	bool _mustStop(const matrix::Vector2f &dir, float speed_along, float accel_along, hrt_abstime now);
+
+	/**
+	 * Jerk-limited stop distance (MPC_ACC_HOR, MPC_JERK_AUTO).
+	 * @param speed current speed toward the obstacle [m/s], >= 0
+	 * @param accel current acceleration toward the obstacle [m/s^2], only > 0 counts
+	 * @return distance [m] to come to rest
+	 */
+	float _stopDistance(float speed, float accel) const;
+
+	/** Speed cap from the obstacle_distance max_distance, see getStopSpeedLimit() */
+	float _computeStopSpeedLimit();
 
 	/** Calculate the constrained setpoint considering the current obstacle distances, acceleration setpoint and velocity setpoint */
 	void _calculateConstrainedSetpoint(matrix::Vector2f &setpoint_accel, const matrix::Vector2f &setpoint_vel);
@@ -227,6 +245,7 @@ private:
 	bool _holding{false};		/**< stop-only check: currently holding */
 	bool _release_timer_running{false};	/**< stop-only check: path clear while holding, timing CP_STOP_REL_T */
 	hrt_abstime _release_timer_start{0};	/**< stop-only check: when the path became clear */
+	float _stop_speed_limit{INFINITY};	/**< [m/s] sensor-range speed cap, INFINITY = no cap */
 
 	static constexpr float STOP_MIN_SPEED_SP{0.1f};	/**< [m/s] below this the vehicle is not trying to move */
 

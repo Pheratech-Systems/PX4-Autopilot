@@ -1729,3 +1729,47 @@ TEST_F(CollisionPreventionTest, stopReleaseNeedsDistanceMargin)
 	bench.publish(msg);
 	EXPECT_FALSE(cp.isMotionBlocked(fwd, stopped, Vector2f{})); // clear for 1.1 s -> released
 }
+
+TEST_F(CollisionPreventionTest, stopSpeedLimitFromSensorRange)
+{
+	startMockedClock();
+	TestTimingCollisionPrevention cp;
+	setStopParams(3.f);
+	float delay = 0.4f, acc = 3.f, jerk = 4.f;
+	param_set(param_handle(px4::params::CP_DELAY), &delay);
+	param_set(param_handle(px4::params::MPC_ACC_HOR), &acc);
+	param_set(param_handle(px4::params::MPC_JERK_AUTO), &jerk);
+	cp.paramsChanged();
+	StopTestBench bench;
+	const Vector2f stopped(0.f, 0.f);
+
+	// GIVEN: no obstacle data -> no cap
+	cp.isMotionBlocked(stopped, stopped, Vector2f{});
+	EXPECT_TRUE(std::isinf(cp.getStopSpeedLimit()));
+
+	// WHEN: 15 m range (budget 12 m) THEN: 5.15 m/s
+	obstacle_distance_s msg = makeObstacleMessage(); // max_distance 1500
+	setBins(msg, 0, CollisionPrevention::BIN_COUNT - 1, kClearCm);
+	bench.publish(msg);
+	cp.isMotionBlocked(stopped, stopped, Vector2f{});
+	EXPECT_NEAR(cp.getStopSpeedLimit(), 5.15f, 0.05f);
+
+	// WHEN: 10 m range THEN: 3.46 m/s
+	msg.max_distance = 1000;
+	mocked_time += 100_ms;
+	bench.publish(msg);
+	cp.isMotionBlocked(stopped, stopped, Vector2f{});
+	EXPECT_NEAR(cp.getStopSpeedLimit(), 3.46f, 0.05f);
+
+	// WHEN: 30 m range (e.g. a lidar) THEN: 9.01 m/s
+	msg.max_distance = 3000;
+	mocked_time += 100_ms;
+	bench.publish(msg);
+	cp.isMotionBlocked(stopped, stopped, Vector2f{});
+	EXPECT_NEAR(cp.getStopSpeedLimit(), 9.01f, 0.05f);
+
+	// WHEN: data goes stale (> 500 ms) THEN: no cap
+	mocked_time += 600_ms;
+	cp.isMotionBlocked(stopped, stopped, Vector2f{});
+	EXPECT_TRUE(std::isinf(cp.getStopSpeedLimit()));
+}
