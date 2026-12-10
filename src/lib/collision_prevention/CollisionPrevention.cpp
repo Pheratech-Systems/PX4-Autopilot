@@ -111,6 +111,105 @@ void CollisionPrevention::modifySetpoint(Vector2f &setpoint_accel, const Vector2
 	_constraints_pub.publish(constraints);
 }
 
+bool CollisionPrevention::isMotionBlocked(const Vector2f &vel_sp_ned, const Vector2f &vel_ned)
+{
+	if (_param_cp_dist.get() <= 0.f) {
+		_holding = false;
+		_release_timer_running = false;
+		return false;
+	}
+
+	_updateVehicleAttitude();
+	_updateObstacleMap();
+	_updateObstacleData();
+
+	const hrt_abstime now = getTime();
+	bool blocked_now = false;
+
+	if (vel_sp_ned.norm() >= STOP_MIN_SPEED_SP) {
+		const bool data_stale = (_obstacle_map_body_frame.timestamp == 0)
+					|| (getElapsedTime(&_obstacle_map_body_frame.timestamp) > RANGE_STREAM_TIMEOUT_US);
+
+		if (data_stale) {
+			blocked_now = !_param_cp_go_stale.get();
+
+		} else {
+			const Vector2f dir = vel_sp_ned.normalized();
+			const float speed_along = math::max(0.f, vel_ned.dot(dir));
+			blocked_now = _isPathBlocked(dir, speed_along, now);
+		}
+	}
+	
+	if (blocked_now) {
+		_holding = true;
+		_release_timer_running = false;
+
+	} else if (_holding) {
+		if (!_release_timer_running) {
+			_release_timer_running = true;
+			_release_timer_start = now;
+		}
+
+		if (now - _release_timer_start >= static_cast<hrt_abstime>(_param_cp_stop_rel_t.get() * 1e6f)) {
+			_holding = false;
+			_release_timer_running = false;
+		}
+	}
+
+	return _holding;
+}
+
+bool CollisionPrevention::_isPathBlocked(const Vector2f &dir, float speed_along, hrt_abstime now)
+{
+	const float dir_angle = atan2f(dir(1), dir(0));
+	const float half_width = _param_cp_stop_hw.get();
+	const float delay_s = _param_cp_delay.get();
+
+	for (int i = 0; i < BIN_COUNT; i++) {
+		const uint16_t dist_cm = _obstacle_map_body_frame.distances[i];
+		const float bin_angle = _vehicle_yaw + math::radians((float)i * BIN_SIZE + _obstacle_map_body_frame.angle_offset);
+		const float angle_diff = wrap_pi(bin_angle - dir_angle);
+
+		if (dist_cm == UINT16_MAX) {
+			// Unknown: only the bins the motion points into matter, as in stock PX4.
+			// Unlike stock, _data_fov is ignored: CP_GO_NO_DATA alone decides.
+			if (!_param_cp_go_no_data.get() && fabsf(angle_diff) < math::radians((float)BIN_SIZE)) {
+				return true;
+			}
+
+			continue;
+		}
+
+		if (dist_cm >= _obstacle_map_body_frame.max_distance) {
+			continue; // clear: in view, nothing within range
+		}
+
+		const float dist = dist_cm * 0.01f;
+		const float along = dist * cosf(angle_diff);
+		const float lateral = dist * sinf(angle_diff);
+
+		if (along <= 0.f || fabsf(lateral) >= half_width) {
+			continue; // behind the vehicle, or beside the corridor
+		}
+
+		const float data_age_s = (now - _data_timestamps[i]) * 1e-6f;
+		const float room = along - _param_cp_dist.get() - speed_along * (delay_s + data_age_s);
+
+		if (room <= 0.f) {
+			return true;
+		}
+
+		const float max_speed = math::trajectory::computeMaxSpeedFromDistance(_param_mpc_jerk_auto.get(),
+					_param_mpc_acc_hor.get(), room, 0.f);
+
+		if (speed_along > max_speed) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
 void CollisionPrevention::_updateObstacleMap()
 {
 	// add distance sensor data

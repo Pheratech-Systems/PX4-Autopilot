@@ -1370,3 +1370,311 @@ TEST_F(CollisionPreventionTest, enterData)
 	EXPECT_TRUE(cp.test_enterData(16, 30.f, 1.5f)); //longer range, reading in range
 	EXPECT_TRUE(cp.test_enterData(16, 30.f, 31.f)); //longer range, reading out of range
 }
+
+// ---------------------------------------------------------------------------
+// Stop-only collision prevention for Auto/Offboard: isMotionBlocked()
+// ---------------------------------------------------------------------------
+namespace
+{
+
+constexpr uint16_t kClearCm = 1501; // > max_distance: in view, nothing there
+
+/// Moves the mocked clock 10 s past both the real clock and the previous test,
+/// so obstacle messages left on uORB by earlier tests are stale and ignored.
+void startMockedClock()
+{
+	mocked_time = math::max(mocked_time, hrt_absolute_time()) + 10_s;
+}
+
+void setStopParams(float cp_dist, int32_t go_no_data = 1, int32_t go_stale = 0, float rel_t = 1.f)
+{
+	param_set(param_handle(px4::params::CP_DIST), &cp_dist);
+	param_set(param_handle(px4::params::CP_GO_NO_DATA), &go_no_data);
+	param_set(param_handle(px4::params::CP_GO_STALE), &go_stale);
+	param_set(param_handle(px4::params::CP_STOP_REL_T), &rel_t);
+}
+
+obstacle_distance_s makeObstacleMessage()
+{
+	obstacle_distance_s msg{};
+	msg.frame = obstacle_distance_s::MAV_FRAME_BODY_FRD;
+	msg.increment = CollisionPrevention::BIN_SIZE;
+	msg.angle_offset = 0.f;
+	msg.min_distance = 20;
+	msg.max_distance = 1500;
+
+	for (auto &d : msg.distances) {
+		d = UINT16_MAX;
+	}
+
+	return msg;
+}
+
+void setBins(obstacle_distance_s &msg, int first, int last, uint16_t dist_cm)
+{
+	for (int i = first;; i = (i + 1) % CollisionPrevention::BIN_COUNT) {
+		msg.distances[i] = dist_cm;
+
+		if (i == last) {
+			break;
+		}
+	}
+}
+
+class StopTestBench
+{
+public:
+	explicit StopTestBench(float yaw_rad = 0.f)
+	{
+		vehicle_attitude_s att{};
+		att.timestamp = mocked_time;
+		Quatf(Eulerf(0.f, 0.f, yaw_rad)).copyTo(att.q);
+		_att_pub = orb_advertise(ORB_ID(vehicle_attitude), &att);
+	}
+
+	~StopTestBench()
+	{
+		if (_obs_pub != nullptr) {
+			orb_unadvertise(_obs_pub);
+		}
+
+		orb_unadvertise(_att_pub);
+	}
+
+	void publish(obstacle_distance_s &msg)
+	{
+		msg.timestamp = mocked_time;
+
+		if (_obs_pub == nullptr) {
+			_obs_pub = orb_advertise(ORB_ID(obstacle_distance), &msg);
+
+		} else {
+			orb_publish(ORB_ID(obstacle_distance), _obs_pub, &msg);
+		}
+	}
+
+private:
+	orb_advert_t _att_pub{nullptr};
+	orb_advert_t _obs_pub{nullptr};
+};
+
+} // namespace
+
+TEST_F(CollisionPreventionTest, stopDisabledWhenCpDistOff)
+{
+	startMockedClock();
+	TestTimingCollisionPrevention cp;
+	setStopParams(-1.f);
+	cp.paramsChanged();
+	StopTestBench bench;
+	obstacle_distance_s msg = makeObstacleMessage();
+	setBins(msg, 70, 2, 200); // wall 2 m ahead
+	bench.publish(msg);
+
+	EXPECT_FALSE(cp.isMotionBlocked(Vector2f(2.f, 0.f), Vector2f(2.f, 0.f)));
+}
+
+TEST_F(CollisionPreventionTest, stopWallAheadBlocksForward)
+{
+	startMockedClock();
+	TestTimingCollisionPrevention cp;
+	setStopParams(3.f);
+	cp.paramsChanged();
+	StopTestBench bench; // yaw 0: forward = north
+	obstacle_distance_s msg = makeObstacleMessage();
+	setBins(msg, 66, 6, kClearCm);
+	setBins(msg, 70, 2, 400); // wall 4 m ahead
+	bench.publish(msg);
+
+	// room = 4 - 3 - 2 m/s * 0.4 s = 0.2 m -> v_max ~0.1 m/s < 2 m/s
+	EXPECT_TRUE(cp.isMotionBlocked(Vector2f(2.f, 0.f), Vector2f(2.f, 0.f)));
+}
+
+TEST_F(CollisionPreventionTest, stopWallAheadSidewaysFree)
+{
+	startMockedClock();
+	TestTimingCollisionPrevention cp;
+	setStopParams(3.f); // CP_GO_NO_DATA 1: unknown east bin is free
+	cp.paramsChanged();
+	StopTestBench bench;
+	obstacle_distance_s msg = makeObstacleMessage();
+	setBins(msg, 66, 6, 400); // wall 4 m ahead, +-30 deg
+	bench.publish(msg);
+
+	// moving east: every wall bin is >= 4*cos(30) = 3.5 m to the side of the path > CP_STOP_HW 1 m
+	EXPECT_FALSE(cp.isMotionBlocked(Vector2f(0.f, 2.f), Vector2f(0.f, 2.f)));
+}
+
+TEST_F(CollisionPreventionTest, stopUnknownBlocksWithoutGoNoData)
+{
+	startMockedClock();
+	TestTimingCollisionPrevention cp;
+	setStopParams(3.f, 0); // CP_GO_NO_DATA 0
+	cp.paramsChanged();
+	StopTestBench bench;
+	obstacle_distance_s msg = makeObstacleMessage();
+	setBins(msg, 66, 6, kClearCm); // camera sees nothing ahead, everything else unknown
+	bench.publish(msg);
+
+	EXPECT_FALSE(cp.isMotionBlocked(Vector2f(2.f, 0.f), Vector2f(2.f, 0.f))); // north: clear
+	EXPECT_TRUE(cp.isMotionBlocked(Vector2f(0.f, 2.f), Vector2f(0.f, 2.f)));  // east: bin 18 unknown
+}
+
+TEST_F(CollisionPreventionTest, stopDistanceDependsOnSpeed)
+{
+	startMockedClock();
+	TestTimingCollisionPrevention cp;
+	setStopParams(3.f);
+	cp.paramsChanged();
+	StopTestBench bench;
+	obstacle_distance_s msg = makeObstacleMessage();
+	setBins(msg, 66, 6, kClearCm);
+	setBins(msg, 70, 2, 1400); // wall 14 m ahead
+	bench.publish(msg);
+
+	// 1 m/s: room = 14 - 3 - 0.4 = 10.6 m -> v_max ~4.7 m/s -> free
+	EXPECT_FALSE(cp.isMotionBlocked(Vector2f(1.f, 0.f), Vector2f(1.f, 0.f)));
+	// 5 m/s: room = 14 - 3 - 2.0 = 9.0 m -> v_max ~4.1 m/s -> blocked
+	EXPECT_TRUE(cp.isMotionBlocked(Vector2f(5.f, 0.f), Vector2f(5.f, 0.f)));
+}
+
+TEST_F(CollisionPreventionTest, stopPoleInsideCorridor)
+{
+	startMockedClock();
+	TestTimingCollisionPrevention cp;
+	setStopParams(3.f);
+	cp.paramsChanged();
+	StopTestBench bench;
+	obstacle_distance_s msg = makeObstacleMessage();
+	setBins(msg, 66, 6, kClearCm);
+	setBins(msg, 2, 2, 500); // pole 5 m at 10 deg: lateral 5*sin(10) = 0.87 m < 1 m
+
+	bench.publish(msg);
+	EXPECT_TRUE(cp.isMotionBlocked(Vector2f(2.f, 0.f), Vector2f(2.f, 0.f)));
+}
+
+TEST_F(CollisionPreventionTest, stopPoleOutsideCorridor)
+{
+	startMockedClock();
+	TestTimingCollisionPrevention cp;
+	setStopParams(3.f);
+	cp.paramsChanged();
+	StopTestBench bench;
+	obstacle_distance_s msg = makeObstacleMessage();
+	setBins(msg, 66, 6, kClearCm);
+	setBins(msg, 4, 4, 500); // pole 5 m at 20 deg: lateral 5*sin(20) = 1.71 m > 1 m
+
+	bench.publish(msg);
+	EXPECT_FALSE(cp.isMotionBlocked(Vector2f(2.f, 0.f), Vector2f(2.f, 0.f)));
+}
+
+TEST_F(CollisionPreventionTest, stopYawRotatesMap)
+{
+	startMockedClock();
+	TestTimingCollisionPrevention cp;
+	setStopParams(3.f);
+	cp.paramsChanged();
+	StopTestBench bench(math::radians(90.f)); // nose points east
+	obstacle_distance_s msg = makeObstacleMessage();
+	setBins(msg, 66, 6, kClearCm);
+	setBins(msg, 70, 2, 400); // wall 4 m in front of the nose = east
+	bench.publish(msg);
+
+	EXPECT_FALSE(cp.isMotionBlocked(Vector2f(2.f, 0.f), Vector2f(2.f, 0.f))); // north = left of nose: unknown, free
+	EXPECT_TRUE(cp.isMotionBlocked(Vector2f(0.f, 2.f), Vector2f(0.f, 2.f)));  // east = into the wall
+}
+
+TEST_F(CollisionPreventionTest, stopNeverReceivedDataHolds)
+{
+	startMockedClock();
+	TestTimingCollisionPrevention cp;
+	setStopParams(3.f); // CP_GO_STALE 0
+	cp.paramsChanged();
+	StopTestBench bench; // attitude only, no obstacle message
+
+	EXPECT_TRUE(cp.isMotionBlocked(Vector2f(2.f, 0.f), Vector2f(2.f, 0.f)));
+}
+
+TEST_F(CollisionPreventionTest, stopStaleDataPolicy)
+{
+	startMockedClock();
+	TestTimingCollisionPrevention cp;
+	setStopParams(3.f, 1, 0, 0.f); // CP_GO_STALE 0, release immediately
+	cp.paramsChanged();
+	StopTestBench bench;
+	obstacle_distance_s msg = makeObstacleMessage();
+	setBins(msg, 66, 6, kClearCm); // nothing ahead
+	bench.publish(msg);
+	const Vector2f fwd(2.f, 0.f);
+
+	// fresh data, path clear
+	EXPECT_FALSE(cp.isMotionBlocked(fwd, fwd));
+
+	// WHEN: no new message for 0.6 s (> 500 ms timeout)
+	mocked_time += 600_ms;
+	// THEN: CP_GO_STALE 0 -> hold
+	EXPECT_TRUE(cp.isMotionBlocked(fwd, fwd));
+
+	// WHEN: CP_GO_STALE 1
+	int32_t go_stale = 1;
+	param_set(param_handle(px4::params::CP_GO_STALE), &go_stale);
+	cp.paramsChanged();
+	// THEN: continue without protection
+	EXPECT_FALSE(cp.isMotionBlocked(fwd, fwd));
+}
+
+TEST_F(CollisionPreventionTest, stopReleaseAfterClearTime)
+{
+	startMockedClock();
+	TestTimingCollisionPrevention cp;
+	setStopParams(3.f); // CP_STOP_REL_T 1 s
+	cp.paramsChanged();
+	StopTestBench bench;
+	obstacle_distance_s msg = makeObstacleMessage();
+	setBins(msg, 66, 6, kClearCm);
+	setBins(msg, 70, 2, 400); // wall 4 m ahead
+	bench.publish(msg);
+	const Vector2f fwd(2.f, 0.f);
+
+	EXPECT_TRUE(cp.isMotionBlocked(fwd, fwd));
+
+	// WHEN: the wall disappears (fresh messages keep the data from going stale)
+	setBins(msg, 70, 2, kClearCm);
+
+	mocked_time += 100_ms;
+	bench.publish(msg);
+	EXPECT_TRUE(cp.isMotionBlocked(fwd, fwd)); // clear for 0 s
+
+	mocked_time += 500_ms;
+	bench.publish(msg);
+	EXPECT_TRUE(cp.isMotionBlocked(fwd, fwd)); // clear for 0.5 s
+
+	mocked_time += 600_ms;
+	bench.publish(msg);
+	EXPECT_FALSE(cp.isMotionBlocked(fwd, fwd)); // clear for 1.1 s -> released
+}
+
+TEST_F(CollisionPreventionTest, stopHoverAndStoppedUseActualSpeed)
+{
+	startMockedClock();
+	TestTimingCollisionPrevention cp;
+	setStopParams(3.f);
+	cp.paramsChanged();
+	StopTestBench bench;
+	obstacle_distance_s msg = makeObstacleMessage();
+	setBins(msg, 66, 6, kClearCm);
+	setBins(msg, 70, 2, 350); // wall 3.5 m ahead
+	bench.publish(msg);
+
+	// speed gate: not trying to move
+	EXPECT_FALSE(cp.isMotionBlocked(Vector2f(0.05f, 0.f), Vector2f(0.f, 0.f)));
+	// wants to go forward but is stopped: room ~0.45 m > 0, v = 0 -> free
+	EXPECT_FALSE(cp.isMotionBlocked(Vector2f(2.f, 0.f), Vector2f(0.f, 0.f)));
+
+	// WHEN: wall inside CP_DIST
+	mocked_time += 100_ms;
+	setBins(msg, 70, 2, 290);
+	bench.publish(msg);
+	// THEN: blocked even when stopped (room < 0)
+	EXPECT_TRUE(cp.isMotionBlocked(Vector2f(2.f, 0.f), Vector2f(0.f, 0.f)));
+}

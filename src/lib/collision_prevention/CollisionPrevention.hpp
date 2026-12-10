@@ -80,6 +80,16 @@ public:
 	 */
 	void modifySetpoint(matrix::Vector2f &setpoint_accel, const matrix::Vector2f &setpoint_vel);
 
+	/**
+	 * Stop-only collision check for Auto and Offboard (Pheratech). Does not modify any setpoint.
+	 * @param vel_sp_ned intended horizontal velocity (NED); gives the motion direction
+	 * @param vel_ned current horizontal velocity (NED); its speed along the motion direction sets the stop distance
+	 * @return true if the vehicle must hold: obstacle in the corridor within the stop distance,
+	 *         unknown bin in the motion direction (CP_GO_NO_DATA 0), or stale data (CP_GO_STALE 0).
+	 *         Once true, stays true until the path has been clear for CP_STOP_REL_T.
+	 */
+	bool isMotionBlocked(const matrix::Vector2f &vel_sp_ned, const matrix::Vector2f &vel_ned);
+
 	static constexpr int BIN_COUNT =
 		sizeof(obstacle_distance_s::distances) / sizeof(obstacle_distance_s::distances[0]); // 72
 	static constexpr int BIN_SIZE = 360 / BIN_COUNT; // cannot be lower than 5 degrees, should divide 360 evenly
@@ -93,6 +103,16 @@ protected:
 
 	/** Copies the latest vehicle attitude and yaw, if a new one is available */
 	void _updateVehicleAttitude();
+
+	/**
+	 * One pass over the obstacle map for the stop-only check.
+	 * @param dir unit motion direction (NED)
+	 * @param speed_along current speed along dir [m/s], >= 0
+	 * @param now current time
+	 * @return true if an unknown bin lies in the motion direction (CP_GO_NO_DATA 0) or an
+	 *         obstacle in the corridor cannot be stopped for before CP_DIST
+	 */
+	bool _isPathBlocked(const matrix::Vector2f &dir, float speed_along, hrt_abstime now);
 
 	/** Calculate the constrained setpoint considering the current obstacle distances, acceleration setpoint and velocity setpoint */
 	void _calculateConstrainedSetpoint(matrix::Vector2f &setpoint_accel, const matrix::Vector2f &setpoint_vel);
@@ -194,6 +214,12 @@ private:
 
 	hrt_abstime	_last_timeout_warning{0};
 	hrt_abstime	_time_activated{0};
+
+	bool _holding{false};		/**< stop-only check: currently holding */
+	bool _release_timer_running{false};	/**< stop-only check: path clear while holding, timing CP_STOP_REL_T */
+	hrt_abstime _release_timer_start{0};	/**< stop-only check: when the path became clear */
+
+	static constexpr float STOP_MIN_SPEED_SP{0.1f};	/**< [m/s] below this the vehicle is not trying to move */
 
 	DEFINE_PARAMETERS(
 		(ParamFloat<px4::params::CP_DIST>) _param_cp_dist, 		/**< collision prevention keep minimum distance */
